@@ -1,0 +1,81 @@
+name: SOK A101 BIM Brochure AI Scan
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1,4'
+
+permissions:
+  contents: write
+
+jobs:
+  scan-brochures:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install google-genai
+
+      - name: Generate firsatlar.json with Gemini
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python - << 'EOF'
+          import json
+          import os
+          from datetime import datetime, timezone
+          from google import genai
+
+          api_key = os.environ.get("GEMINI_API_KEY")
+          if not api_key:
+              raise RuntimeError("GEMINI_API_KEY bulunamadi")
+
+          client = genai.Client(api_key=api_key)
+          prompt = (
+              "Turkiye'deki SOK, A101 ve BIM marketlerinin guncel haftalik indirim/aktuel "
+              "brosurlerine dair ornek ve gercekci kampanya urunlerini JSON dizisi olarak uret. "
+              "Sadece gecerli JSON dondur, markdown kullanma. "
+              "Her oge su alanlara sahip olsun: "
+              "'market' (SOK, A101 veya BIM), 'urun' (string), 'fiyat' (string), 'tarih' (string)."
+          )
+
+          response = client.models.generate_content(
+              model="gemini-2.5-flash",
+              contents=prompt,
+          )
+
+          raw = (response.text or "").strip()
+          if raw.startswith("```"):
+              raw = raw.strip("`")
+              if raw.startswith("json"):
+                  raw = raw[4:].strip()
+
+          parsed = json.loads(raw)
+          os.makedirs("data", exist_ok=True)
+          payload = {
+              "updated_at": datetime.now(timezone.utc).isoformat(),
+              "firsatlar": parsed if isinstance(parsed, list) else []
+          }
+          with open("data/firsatlar.json", "w", encoding="utf-8") as f:
+              json.dump(payload, f, ensure_ascii=False, indent=2)
+          print(f"Kaydedilen urun sayisi: {len(payload['firsatlar'])}")
+          EOF
+
+      - name: Commit and push firsatlar.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/firsatlar.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update firsatlar.json"
+            git pull --rebase origin main
+            git push
+          fi
